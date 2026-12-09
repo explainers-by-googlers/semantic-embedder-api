@@ -103,15 +103,23 @@ In this example, we generate embeddings for two different strings and compare
 them using a simple cosine similarity function. This demonstrates how a
 developer can determine the semantic closeness of two inputs.
 
+Both `availability()` and `create()` require an `embeddingSpace` identifier,
+which pins the vectors to one mathematical space (see
+[Embedding Space and Compatibility](#embedding-space-and-compatibility)).
+
 ```javascript
-// 1. Check if the API is available
-if (!SemanticEmbedder || (await SemanticEmbedder.availability()) === "unavailable") {
-  console.error("Embedding model is not available on this device.");
+// 1. Check if the API is available for the embedding space we need
+const options = { embeddingSpace: "embeddinggemma-300m" };
+if (
+  !("SemanticEmbedder" in self) ||
+  (await SemanticEmbedder.availability(options)) === "unavailable"
+) {
+  console.error("Embedding space is not available on this device.");
   return;
 }
 
 // 2. Create the embedder
-const semanticEmbedder = await SemanticEmbedder.create();
+const semanticEmbedder = await SemanticEmbedder.create(options);
 
 // 3. Embed two strings
 const result1 = await semanticEmbedder.embed("The quick brown fox jumps over the lazy dog.");
@@ -147,7 +155,9 @@ often need to embed multiple passages at once. The API supports batching via a
 polymorphic embed() method.
 
 ```javascript
-const semanticEmbedder = await SemanticEmbedder.create();
+const semanticEmbedder = await SemanticEmbedder.create({
+  embeddingSpace: "embeddinggemma-300m",
+});
 
 // A document that the developer has already chunked into passages
 const passages = [
@@ -169,6 +179,8 @@ for (let i = 0; i < batchResult.embeddings.length; i++) {
   await myLocalVectorDB.insert({
     text: passages[i],
     embedding: vector,
+    // Record the space so stored vectors stay self-describing
+    embeddingSpace: batchResult.embeddings[i].embeddingSpace,
     tokens: tokenCount
   });
 }
@@ -183,7 +195,9 @@ them as input for client-side classifiers.
 
 ```javascript
 // 1. Generate embeddings for two strings
-const semanticEmbedder = await SemanticEmbedder.create();
+const semanticEmbedder = await SemanticEmbedder.create({
+  embeddingSpace: "embeddinggemma-300m",
+});
 const resultA = await semanticEmbedder.embed("How to bake a cake");
 const resultB = await semanticEmbedder.embed("Cake recipe");
 const vectorA = resultA.embeddings[0].values;
@@ -216,11 +230,41 @@ EmbeddingGemma (open-weights google/embeddinggemma-300m) or Qwen3Embedding
 (open-weights Qwen/Qwen3-Embedding-0.6B), to maximize prospective compatibility.
 Because the underlying model might evolve, developers need a way to ensure the
 embeddings they compute today are comparable to embeddings they compute
-tomorrow. To guarantee this consistency, the EmbedderResult object will include
-an EmbedderMetadata dictionary. This metadata will expose information such as
-the embeddingSpace or model identifier, allowing developers to safely version
-their local vector databases and know exactly which cloud-based models they are
-mathematically compatible with.
+tomorrow. The API guarantees this consistency in three ways:
+
+- **Explicit pinning:** `SemanticEmbedder.availability()` and
+  `SemanticEmbedder.create()` take a required `embeddingSpace` identifier, such
+  as `"embeddinggemma-300m"`. A browser model update can therefore never
+  silently return vectors from a different space. Each identifier maps to a
+  documented open-weight reference model, so servers can index their catalogs
+  in the matching space.
+- **Self-describing output:** Each embedding in the result carries its
+  `embeddingSpace` next to its `values`, and the embedder exposes the space it
+  was created with as `semanticEmbedder.embeddingSpace`. Records persisted in
+  IndexedDB or sent to a server can thus be versioned safely.
+- **Discovery and deprecation:** `SemanticEmbedder.params()` lists the
+  supported spaces. When a newer model generation rolls out, the previous
+  space enters an overlapping deprecation window: it keeps working, with a
+  `shutdownDate` announcing when `availability()` will start returning
+  `"unavailable"` for it. Developers can use that window to re-index or to
+  dual-index on the server.
+
+```javascript
+const { supportedSpaces } = await SemanticEmbedder.params();
+// For example:
+// [
+//   { embeddingSpace: "embeddinggemma-300m", shutdownDate: 1798761600000 },
+//   { embeddingSpace: "embeddinggemma-2-300m", shutdownDate: null }
+// ]
+
+const storedSpace = await myLocalVectorDB.getEmbeddingSpace();
+const stored = supportedSpaces.find((s) => s.embeddingSpace === storedSpace);
+if (!stored || stored.shutdownDate !== null) {
+  // The space of the stored vectors is going away: re-index into a newer one
+  const next = supportedSpaces.find((s) => s.shutdownDate === null);
+  await reindex(next.embeddingSpace);
+}
+```
 
 ## Detailed design discussion
 
@@ -246,24 +290,26 @@ backwards compatibility for early adopters.
   embeddings: [
     {
       values: Float32Array(300) [0.0023, -0.0093, ...], 
+      // The space `values` belong to, as passed to create()
+      embeddingSpace: "embeddinggemma-300m",
       // Future extensibility for usage requirements:
       // statistics: { tokenCount: 8, truncated: false } 
     }
-  ],
-  // Future extensibility for model compatibility:
-  metadata: {
-    embeddingSpace: "embeddinggemma-300m" 
-    maxInputTokens: 2048
-  }
+  ]
 }
 ```
+
+The input token limit is available on the embedder itself as
+`semanticEmbedder.maxInputTokens`.
 
 ### Model Versioning and Consistency 
 
 Embedding vectors are mathematically tied to the specific model version that
 generated them. If the underlying model is updated, old embeddings may become
-invalid. The API may need to expose information about the embedding space or
-model version, so developers can track when they need to re-index their data.
+invalid. The required `embeddingSpace` option, the `embeddingSpace` on each
+result, and the `shutdownDate` reported by `SemanticEmbedder.params()` let
+developers track when they need to re-index their data (see
+[Embedding Space and Compatibility](#embedding-space-and-compatibility)).
 
 ### Built-in Comparison Method
 
