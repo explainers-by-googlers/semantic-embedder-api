@@ -245,7 +245,7 @@ backwards compatibility for early adopters.
 {
   embeddings: [
     {
-      values: Float32Array(300) [0.0023, -0.0093, ...], 
+      values: Float32Array(768) [0.0023, -0.0093, ...], 
       // Future extensibility for usage requirements:
       // statistics: { tokenCount: 8, truncated: false } 
     }
